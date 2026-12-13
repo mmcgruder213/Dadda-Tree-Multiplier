@@ -72,26 +72,17 @@ class DaddaTreeMultiplier(val width: Int) extends Module {
     val product = Output(UInt((2 * width).W)) // Product
   })
 
-  def dadda(j: Int): Int = {
-    //Base case
-    if (j == 1) 
-    {
-      2
+  // Dadda height sequence: d(1) = 2, d(j+1) = floor(3 * d(j) / 2),
+  // giving 2, 3, 4, 6, 9, 13, 19, 28, 42, ...
+  // Each reduction stage compresses every column down to the next lower
+  // height in this sequence, so the number of stages grows logarithmically
+  // with the operand width (8 stages for a 32-bit multiplier).
+  def daddaHeights(maxHeight: Int): Seq[Int] = {
+    var heights = Seq(2)
+    while (heights.last < maxHeight) {
+      heights = heights :+ (3 * heights.last / 2)
     }
-    else
-    {
-      3 * dadda(j - 1) / 2
-    }
-  }
-
-  def highestStage(length: Int, answer: Int = 1): Int = {
-    if (dadda(answer) >= length) {
-      answer-1
-    }
-    else
-    {
-      highestStage(length, answer+1)
-    }
+    heights
   }
 
   def generatePartialProducts(x: UInt, y: UInt): Seq[Seq[Bool]] = {
@@ -105,89 +96,88 @@ class DaddaTreeMultiplier(val width: Int) extends Module {
   }
 
   def fullAdder(a: Bool, b: Bool, cin: Bool): (Bool, Bool) = {
-  val sum = a ^ b ^ cin // XOR for the sum
-  val carry = (a & b) | (b & cin) | (a & cin) // Carry logic
-  (sum, carry)
+    val sum = a ^ b ^ cin // XOR for the sum
+    val carry = (a & b) | (b & cin) | (a & cin) // Carry logic
+    (sum, carry)
   }
 
   def halfAdder(a: Bool, b: Bool): (Bool, Bool) = {
-  val sum = a ^ b       // XOR for the sum
-  val carry = a & b     // AND for the carry
-  (sum, carry)
+    val sum = a ^ b       // XOR for the sum
+    val carry = a & b     // AND for the carry
+    (sum, carry)
   }
 
-  def reducePartialProducts(partialProducts: Seq[Seq[Bool]], targetHeight: Int): Seq[Seq[Bool]] = {
-    val (_, backPartials) = partialProducts.splitAt(2)
-    partialProducts match {
-      case Seq(currentCol, nextCol, _*) => {
-        if (currentCol.length <= targetHeight)
-        {
-          val nextPartial = backPartials match {
-            case Seq() => Seq(nextCol)
-            case _ => Seq(nextCol) ++ backPartials
-          }
-          Seq(currentCol) ++ reducePartialProducts(nextPartial, targetHeight)
-        }
-        else if (currentCol.length == targetHeight + 1)
-        {
-          val (_, rest) = currentCol.splitAt(2)
-          val (sum, carry) = halfAdder(currentCol(0), currentCol(1))
-          val reducedCol = sum +: rest
-          val nextPartial = backPartials match {
-            case Seq() => Seq(reducedCol) ++ Seq(carry +: nextCol)
-            case _ => (Seq(reducedCol) ++ Seq(carry +: nextCol)) ++ backPartials
-          }
-          reducePartialProducts(nextPartial, targetHeight)
-        }
-        else
-        {
-          val (_, rest) = currentCol.splitAt(3)
-          val (sum, carry) = fullAdder(currentCol(0), currentCol(1), currentCol(2))
-          val reducedCol = sum +: rest
-          val nextPartial = backPartials match {
-            case Seq() => Seq(reducedCol) ++ Seq(carry +: nextCol)
-            case _ => (Seq(reducedCol) ++ Seq(carry +: nextCol)) ++ backPartials
-          }
-          reducePartialProducts(nextPartial, targetHeight)
-        }
-      }
-      case _ => partialProducts
+  // One parallel Dadda reduction stage.
+  //
+  // Every column is compressed at the same time -- this is the key
+  // difference from a serial reduction that applies one adder, feeds the
+  // sum back into the same column, and repeats (which unrolls into a chain
+  // hundreds of adders deep). Here each column gets exactly enough
+  // compressors to bring its height down to `targetHeight`, all operating
+  // in parallel, so a stage adds only one full-adder delay.
+  //
+  // Column i's effective height includes the carries produced by column
+  // i-1 in this stage, since those carries land in column i for the next
+  // stage. A full adder reduces a column's height by 2 (3 bits in, 1 sum
+  // bit stays), a half adder by 1 (2 bits in, 1 sum bit stays), so an
+  // excess of `e` bits is removed with e/2 full adders plus one half
+  // adder when e is odd. Compressor inputs are taken from the column's
+  // own bits first; incoming carries are only consumed directly if the
+  // column itself does not have enough bits.
+  def daddaStage(columns: Seq[Seq[Bool]], targetHeight: Int): Seq[Seq[Bool]] = {
+    var carriesIn: Seq[Bool] = Seq.empty
+    val nextColumns = columns.map { column =>
+      val excess = math.max(0, column.length + carriesIn.length - targetHeight)
+      val numFull = excess / 2
+      val numHalf = excess % 2
+      val pool = column ++ carriesIn
+      val (inputs, leftover) = pool.splitAt(3 * numFull + 2 * numHalf)
+
+      val fullResults = inputs.take(3 * numFull).toList.grouped(3).map {
+        case List(a, b, c) => fullAdder(a, b, c)
+      }.toSeq
+      val halfResults = inputs.drop(3 * numFull).toList.grouped(2).map {
+        case List(a, b) => halfAdder(a, b)
+      }.toSeq
+
+      val sums = (fullResults ++ halfResults).map(_._1)
+      carriesIn = (fullResults ++ halfResults).map(_._2)
+      leftover ++ sums
     }
+    // Carries out of the most significant column form a new column.
+    if (carriesIn.nonEmpty) nextColumns :+ carriesIn else nextColumns
   }
 
-  def flatten(column: Seq[Bool]): Seq[Bool] = {
-    column.padTo(2, false.B)
+  // Reduce the partial products stage by stage, from the largest Dadda
+  // height below the tallest column down to height 2, leaving two rows.
+  def reducePartialProducts(partialProducts: Seq[Seq[Bool]]): Seq[Seq[Bool]] = {
+    val maxHeight = partialProducts.map(_.length).max
+    val targets = daddaHeights(maxHeight).filter(_ < maxHeight).reverse
+    targets.foldLeft(partialProducts) { (columns, target) =>
+      daddaStage(columns, target)
+    }
   }
 
   def prefixAdd(finalPartials: Seq[Seq[Bool]]): UInt = {
-    val flatPartials = finalPartials.map(flatten)
-    val bool0 = for (i <- 0 until 2*width - 1) yield flatPartials(i)(0)
-    val bool1 = for (i <- 0 until 2*width - 1) yield flatPartials(i)(1)
+    // Pad every column to height 2 and to the full product width, then
+    // collect the two remaining rows bit by bit (column i = weight 2^i).
+    val columns = finalPartials.padTo(2 * width, Seq.empty[Bool])
+      .map(_.padTo(2, false.B))
+    val row0 = Cat(columns.map(_(0)).reverse)
+    val row1 = Cat(columns.map(_(1)).reverse)
 
-    val (num0, num1) = (Cat(bool0.reverse), Cat(bool1.reverse))
-    val adder = Module(new KoggeStoneAdder(2*width-1))
-    adder.io.a := num0
-    adder.io.b := num1
+    val adder = Module(new KoggeStoneAdder(2 * width))
+    adder.io.a := row0
+    adder.io.b := row1
     adder.io.cin := false.B
-    
-    Cat(adder.io.cout, adder.io.sum)
-  }
 
-  def finalPartialProducts(partialProducts: Seq[Seq[Bool]], stage: Int = highestStage(width)): Seq[Seq[Bool]] = {
-    if (stage == 0)
-    {
-      partialProducts
-    }
-    else
-    {
-    val targetHeight = dadda(stage)
-    val reducedPartials = reducePartialProducts(partialProducts, targetHeight)
-    finalPartialProducts(reducedPartials, stage-1)
-    }
+    // The product of two width-bit numbers fits in 2*width bits, so the
+    // final carry-out is always zero.
+    adder.io.sum
   }
 
   val partials = generatePartialProducts(io.a, io.b)
-  val reducedPartials = finalPartialProducts(partials)
+  val reducedPartials = reducePartialProducts(partials)
   io.product := prefixAdd(reducedPartials)
 }
 

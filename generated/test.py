@@ -24,6 +24,19 @@ async def multiplier_all_test(dut):
             await Timer(1, "ns")
             assert dut.io_product.value == i*j
 
+@cocotb.test()
+async def multiplier_random_32bit_test(dut):
+    import random
+    rng = random.Random(1234)
+    cases = [(0, 0), (1, 0xFFFFFFFF), (0xFFFFFFFF, 0xFFFFFFFF),
+             (0x80000000, 0x80000000), (0xAAAAAAAA, 0x55555555)]
+    cases += [(rng.getrandbits(32), rng.getrandbits(32)) for _ in range(500)]
+    for a, b in cases:
+        dut.io_a.value = a
+        dut.io_b.value = b
+        await Timer(1, "ns")
+        assert dut.io_product.value == a * b
+
 def test_multiplier_runner():
     sim = os.getenv("SIM", "icarus")
 

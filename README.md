@@ -8,10 +8,13 @@ contains an OpenLane / Caravel user-project setup for the design.
 
 - `DaddaTreeMultiplier(width)` takes two `width`-bit unsigned inputs and
   produces a `2 * width`-bit product.
-- Partial products are generated for every bit pair, then reduced in Dadda
-  stages: each column is compressed toward the Dadda target heights
-  (2, 3, 4, 6, 9, …) using half adders and full adders, so carries move to the
-  next column as the tree narrows.
+- Partial products are generated for every bit pair, then reduced in true
+  parallel Dadda stages: in each stage, every column is compressed
+  simultaneously toward the next Dadda target height (…, 28, 19, 13, 9, 6,
+  4, 3, 2 for 32-bit operands) using as many half/full adders in parallel
+  as the column needs, with carries landing in the next column for the
+  following stage. Each stage therefore adds only one full-adder delay,
+  and the whole reduction is 8 stages deep at 32 bits.
 - The final two rows are added with a **Kogge-Stone parallel-prefix adder**
   (`KoggeStoneAdder`). Per-bit generate/propagate pairs are combined in
   log2(width) prefix stages, each doubling the span over which carries are
@@ -31,18 +34,22 @@ contains an OpenLane / Caravel user-project setup for the design.
 - `dadda_multiplier_project/` — Caravel user-project scaffold with an
   OpenLane configuration for `DaddaTreeMultiplier`. Its RTL copy matches the
   current prefix-adder design; the committed GDS/signoff artifacts predate
-  the prefix-adder change and would need an OpenLane rerun to refresh.
+  the prefix-adder and parallel-reduction changes and would need an OpenLane rerun to refresh.
 
 ## Verification
 
 - ChiselTest (4-bit instance): directed cases including 3×3, 0×5, 7×8, and
   15×15 (maximum operands).
+- ChiselTest (32-bit instance): 200 randomized operand pairs plus corner
+  cases (0, 2^32−1 squared, 0x80000000 squared, 0xAAAAAAAA × 0x55555555),
+  checked against `a * b`.
 - ChiselTest (`KoggeStoneAdder`): exhaustive over all 4-bit operand and
   carry-in combinations, plus 200 randomized 63-bit cases — the width the
   32-bit multiplier's final adder actually uses.
-- cocotb against the generated Verilog: a directed 14×14 check plus an
+- cocotb against the generated Verilog: a directed 14×14 check, an
   exhaustive sweep of all operand pairs from 0–255 (65,536 combinations),
-  asserting `product == a * b` for each.
+  and 500 randomized 32-bit operand pairs plus corner cases, asserting
+  `product == a * b` for each.
 
 ## Building
 

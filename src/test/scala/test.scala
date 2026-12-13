@@ -68,3 +68,26 @@ class KoggeStoneAdderTest extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 }
+
+class DaddaTreeMultiplierRandomTest extends AnyFlatSpec with ChiselScalatestTester {
+  behavior of "DaddaTreeMultiplier (32-bit)"
+
+  it should "match a * b on randomized and corner-case operands" in {
+    test(new DaddaTreeMultiplier(width = 32)) { dut =>
+      val rng = new scala.util.Random(1234)
+      val corners = Seq(
+        (BigInt(0), BigInt(0)),
+        (BigInt(1), BigInt("4294967295")),
+        (BigInt("4294967295"), BigInt("4294967295")),
+        (BigInt("2147483648"), BigInt("2147483648")),
+        (BigInt("2863311530"), BigInt("1431655765")) // 0xAAAAAAAA * 0x55555555
+      )
+      val randoms = Seq.fill(200)((BigInt(32, rng), BigInt(32, rng)))
+      for ((a, b) <- corners ++ randoms) {
+        dut.io.a.poke(a.U)
+        dut.io.b.poke(b.U)
+        dut.io.product.expect((a * b).U)
+      }
+    }
+  }
+}
