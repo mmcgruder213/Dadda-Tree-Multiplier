@@ -1,0 +1,7 @@
+target/
+project/target/
+test_run_dir/
+__pycache__/
+*.pyc
+generated/sim_build/
+run_logs.txt
