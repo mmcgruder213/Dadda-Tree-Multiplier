@@ -51,6 +51,39 @@ contains an OpenLane / Caravel user-project setup for the design.
   and 500 randomized 32-bit operand pairs plus corner cases, asserting
   `product == a * b` for each.
 
+## Synthesis results
+
+The 32-bit design was synthesized with Yosys 0.44 (`synth -flatten`,
+`dfflibmap`, ABC `-fast`) to the sky130 `sky130_fd_sc_hd` standard-cell
+library (typical corner, tt_025C_1v80) and analyzed with OpenSTA, in a
+registered wrapper (operands registered in, product registered out) under a
+10 ns clock with 1 ns I/O delays. For comparison, a naive behavioral
+multiplier (`a * b` in Verilog, architecture chosen by Yosys/ABC) went
+through the identical flow:
+
+| Metric | Dadda + Kogge-Stone | Naive (`a * b`) |
+|---|---|---|
+| Critical path delay | **6.15 ns** | 7.00 ns |
+| Worst slack @ 10 ns | **+3.73 ns** | +2.88 ns |
+| Logic depth (levels) | **39** | 46 |
+| Cells | 10,292 | 9,102 |
+| Area | 56,529 µm² | 50,013 µm² |
+| Total power | 2.40 mW | 2.18 mW |
+
+The Dadda tree is ~12% faster on the critical path, at the classic cost of
+more area and power from its parallel compressors and denser wiring.
+(An earlier version of the reduction applied compressors serially instead
+of in parallel stages, giving an 80.13 ns path at 522 logic levels;
+restructuring it into true Dadda stages is what produced the numbers
+above.)
+
+Caveats: these are synthesis-level results only — no place-and-route,
+parasitics, or signoff, so post-route delays will be worse for both
+designs. Power assumes uniform 0.1 switching activity rather than
+simulation data, and only the typical corner was analyzed. The committed
+GDS/signoff artifacts predate the Kogge-Stone and parallel-reduction
+changes and would need an OpenLane rerun to refresh.
+
 ## Building
 
 Requires a JDK and sbt. Chisel 3.6.0 / Scala 2.13.10 (see `build.sbt`).
