@@ -33,3 +33,38 @@ class DaddaTreeMultiplierTest extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 }
+
+class KoggeStoneAdderTest extends AnyFlatSpec with ChiselScalatestTester {
+  behavior of "KoggeStoneAdder"
+
+  it should "add correctly for every 4-bit input combination" in {
+    test(new KoggeStoneAdder(width = 4)) { dut =>
+      for (a <- 0 until 16; b <- 0 until 16; cin <- 0 until 2) {
+        dut.io.a.poke(a.U)
+        dut.io.b.poke(b.U)
+        dut.io.cin.poke(cin.B)
+        val expected = a + b + cin
+        dut.io.sum.expect((expected & 0xf).U)
+        dut.io.cout.expect((expected >> 4).B)
+      }
+    }
+  }
+
+  it should "add correctly at 63 bits (the multiplier's final-adder width)" in {
+    test(new KoggeStoneAdder(width = 63)) { dut =>
+      val rng = new scala.util.Random(42)
+      val mask = (BigInt(1) << 63) - 1
+      for (_ <- 0 until 200) {
+        val a = BigInt(63, rng)
+        val b = BigInt(63, rng)
+        val cin = rng.nextInt(2)
+        dut.io.a.poke(a.U)
+        dut.io.b.poke(b.U)
+        dut.io.cin.poke(cin.B)
+        val expected = a + b + cin
+        dut.io.sum.expect((expected & mask).U)
+        dut.io.cout.expect((expected >> 63).B)
+      }
+    }
+  }
+}

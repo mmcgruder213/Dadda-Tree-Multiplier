@@ -37,6 +37,7 @@ def test_multiplier_runner():
         hdl_toplevel="DaddaTreeMultiplier",
         always=True,
         waves=True,
+        timescale=("1ns", "1ps"),
         build_args=[],
     )
     runner.test(

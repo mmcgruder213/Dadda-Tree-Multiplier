@@ -1,20 +1,6 @@
 import chisel3._
 import chisel3.util._
 
-// A Full Adder Module
-class FullAdder extends Module {
-  val io = IO(new Bundle {
-    val a = Input(Bool())
-    val b = Input(Bool())
-    val cin = Input(Bool())
-    val sum = Output(Bool())
-    val cout = Output(Bool())
-  })
-
-  io.sum := io.a ^ io.b ^ io.cin
-  io.cout := (io.a & io.b) | (io.b & io.cin) | (io.a & io.cin)
-}
-
 // A Half Adder Module
 class HalfAdder extends Module {
   val io = IO(new Bundle {
@@ -28,7 +14,15 @@ class HalfAdder extends Module {
   io.cout := io.a & io.b
 }
 
-class RippleCarryAdder(val width: Int) extends Module {
+// A Kogge-Stone parallel-prefix adder.
+//
+// Unlike a ripple-carry adder, where the carry into bit i must wait for every
+// lower bit to resolve in sequence (O(width) carry delay), the prefix network
+// combines generate/propagate pairs in log2(width) stages. Each stage doubles
+// the span over which carries are resolved, so the final addition keeps pace
+// with the logarithmic-depth Dadda reduction tree feeding it. The cost is
+// more wiring and prefix cells: roughly width * log2(width) combine nodes.
+class KoggeStoneAdder(val width: Int) extends Module {
   val io = IO(new Bundle {
     val a   = Input(UInt(width.W))  // First input number
     val b   = Input(UInt(width.W))  // Second input number
@@ -37,27 +31,38 @@ class RippleCarryAdder(val width: Int) extends Module {
     val cout = Output(Bool())       // Final carry-out
   })
 
-  // Intermediate signals for carry bits
-  val carries = Wire(Vec(width + 1, Bool()))
-  carries(0) := io.cin // Initial carry-in
+  // Per-bit generate (g) and propagate (p) signals.
+  // g(i): bit i generates a carry regardless of carry-in.
+  // p(i): bit i propagates an incoming carry to the next bit.
+  var g = (0 until width).map(i => io.a(i) & io.b(i)).toArray
+  var p = (0 until width).map(i => io.a(i) ^ io.b(i)).toArray
+  val p0 = p.clone() // original propagates, needed for the final sum XOR
 
-  // Vector to hold the sum bits
-  val sumBits = Wire(Vec(width, Bool()))
-
-  // Generate Full Adders for each bit
-  for (i <- 0 until width) {
-    val fa = Module(new FullAdder())
-    fa.io.a := io.a(i)    // Connect input a bit
-    fa.io.b := io.b(i)    // Connect input b bit
-    fa.io.cin := carries(i) // Connect carry-in
-
-    sumBits(i) := fa.io.sum   // Collect sum bit
-    carries(i + 1) := fa.io.cout // Propagate carry-out
+  // Prefix network: at each stage, bit i combines with bit i - offset.
+  // After the stage with offset k, g(i)/p(i) describe the whole span
+  // [i - 2k + 1, i], so log2(width) stages cover the full width.
+  var offset = 1
+  while (offset < width) {
+    val gNext = g.clone()
+    val pNext = p.clone()
+    for (i <- offset until width) {
+      gNext(i) = g(i) | (p(i) & g(i - offset))
+      pNext(i) = p(i) & p(i - offset)
+    }
+    g = gNext
+    p = pNext
+    offset *= 2
   }
 
-  // Assign outputs
-  io.sum := sumBits.asUInt // Combine sum bits into a UInt
-  io.cout := carries(width) // Final carry-out
+  // Carry into bit i comes from the prefix span ending at bit i - 1,
+  // qualified by the external carry-in.
+  val carries = (0 until width).map { i =>
+    if (i == 0) io.cin else g(i - 1) | (p(i - 1) & io.cin)
+  }
+  val sumBits = (0 until width).map(i => p0(i) ^ carries(i))
+
+  io.sum := Cat(sumBits.reverse)
+  io.cout := g(width - 1) | (p(width - 1) & io.cin)
 }
 
 class DaddaTreeMultiplier(val width: Int) extends Module {
@@ -154,18 +159,18 @@ class DaddaTreeMultiplier(val width: Int) extends Module {
     column.padTo(2, false.B)
   }
 
-  def rippleAdd(finalPartials: Seq[Seq[Bool]]): UInt = {
+  def prefixAdd(finalPartials: Seq[Seq[Bool]]): UInt = {
     val flatPartials = finalPartials.map(flatten)
     val bool0 = for (i <- 0 until 2*width - 1) yield flatPartials(i)(0)
     val bool1 = for (i <- 0 until 2*width - 1) yield flatPartials(i)(1)
 
     val (num0, num1) = (Cat(bool0.reverse), Cat(bool1.reverse))
-    val rca = Module(new RippleCarryAdder(2*width-1))
-    rca.io.a := num0
-    rca.io.b := num1
-    rca.io.cin := false.B
+    val adder = Module(new KoggeStoneAdder(2*width-1))
+    adder.io.a := num0
+    adder.io.b := num1
+    adder.io.cin := false.B
     
-    Cat(rca.io.cout, rca.io.sum)
+    Cat(adder.io.cout, adder.io.sum)
   }
 
   def finalPartialProducts(partialProducts: Seq[Seq[Bool]], stage: Int = highestStage(width)): Seq[Seq[Bool]] = {
@@ -183,7 +188,7 @@ class DaddaTreeMultiplier(val width: Int) extends Module {
 
   val partials = generatePartialProducts(io.a, io.b)
   val reducedPartials = finalPartialProducts(partials)
-  io.product := rippleAdd(reducedPartials)
+  io.product := prefixAdd(reducedPartials)
 }
 
 // Generate the Verilog
