@@ -29,7 +29,8 @@ contains an OpenLane / Caravel user-project setup for the design.
 
 - `src/main/scala/dadda_tree_mult.scala` — Chisel source: `HalfAdder`,
   `KoggeStoneAdder`, and `DaddaTreeMultiplier`.
-- `src/test/scala/test.scala` — ChiselTest directed tests.
+- `src/test/scala/test.scala` — ChiselTest exhaustive, randomized, and
+  corner-pattern tests across multiple widths.
 - `generated/` — generated Verilog/FIRRTL and the cocotb testbench.
 - `dadda_multiplier_project/` — Caravel user-project scaffold with an
   OpenLane configuration for `DaddaTreeMultiplier`. Its RTL copy matches the
@@ -38,18 +39,23 @@ contains an OpenLane / Caravel user-project setup for the design.
 
 ## Verification
 
-- ChiselTest (4-bit instance): directed cases including 3×3, 0×5, 7×8, and
-  15×15 (maximum operands).
-- ChiselTest (32-bit instance): 200 randomized operand pairs plus corner
-  cases (0, 2^32−1 squared, 0x80000000 squared, 0xAAAAAAAA × 0x55555555),
-  checked against `a * b`.
-- ChiselTest (`KoggeStoneAdder`): exhaustive over all 4-bit operand and
-  carry-in combinations, plus 200 randomized 63-bit cases — the width the
-  32-bit multiplier's final adder actually uses.
+- ChiselTest (`DaddaTreeMultiplier`): exhaustive over all operand pairs at
+  2, 4, and 6 bits; 200 randomized pairs at each of 8, 12, 16, 24, and 32
+  bits (non-power-of-two widths exercise different Dadda height sequences);
+  and corner-pattern crosses at those widths (0, 1, all-ones, MSB-only,
+  alternating 0xAAAA…/0x5555…, every power of two against max and itself),
+  all checked against `a * b`.
+- ChiselTest (`KoggeStoneAdder`): exhaustive over all operand and carry-in
+  combinations at 4 and 6 bits; 200 randomized cases at each of 5, 8, 12,
+  16, 31, 32, 63, and 64 bits (64 is the width the 32-bit multiplier's
+  final adder uses); plus carry-propagation stress patterns (all-ones + 1,
+  alternating bits) at every width.
+- ChiselTest (`HalfAdder`): exhaustive over both input bits.
 - cocotb against the generated Verilog: a directed 14×14 check, an
   exhaustive sweep of all operand pairs from 0–255 (65,536 combinations),
-  and 500 randomized 32-bit operand pairs plus corner cases, asserting
-  `product == a * b` for each.
+  corner-pattern crosses including every power of two, 2,000 randomized
+  32-bit operand pairs, and 200 randomized pairs at each restricted width
+  (8, 12, 16, 24, 31 bits), asserting `product == a * b` for each.
 
 ## Synthesis results
 
